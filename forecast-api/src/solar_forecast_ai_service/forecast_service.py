@@ -4,11 +4,15 @@ from datetime import datetime, timedelta
 from solar_forecast_ai_service.nasa_power_service import NasaPowerService
 from solar_forecast_ai_service.forecast import ForecastRequest
 from pathlib import Path
+from fastapi import HTTPException
 
 # --- RESOLUÇÃO DINÂMICA DE CAMINHO ---
 # Isso garante que ele ache o arquivo independente de onde você chame o terminal
 BASE_DIR = Path(__file__).resolve().parent
-MODELO_PATH = BASE_DIR / "modelo_fotovoltaico.pkl"
+#MODELO_PATH = BASE_DIR / "modelos/LinearRegression.pkl"
+#MODELO_PATH = BASE_DIR / "modelos/RandomForest_10_trees.pkl"
+MODELO_PATH = BASE_DIR / "modelos/MLPRegressor.pkl"
+#MODELO_PATH = BASE_DIR / "modelos/GradientBoosting.pkl"
 
 # --- CARREGAMENTO SEGURO ---
 try:
@@ -31,7 +35,7 @@ FEATURES_ORDER = [
     "Temperatura (°C)", 
     "Velocidade Vento (m/s)", 
     "Umidade Relativa (%)",
-    "Desempenho", 
+    #"Desempenho", 
     "Sistema Kwh", 
     "Modelo Inversor", 
     "Quant. de Placa",
@@ -68,7 +72,7 @@ def generate_forecast(dataRequest: ForecastRequest):
             "Temperatura (°C)": float(params['T2M'].get(nasa_key, 0)),
             "Velocidade Vento (m/s)": float(params['WS2M'].get(nasa_key, 0)),
             "Umidade Relativa (%)": float(params['RH2M'].get(nasa_key, 0)),
-            "Desempenho": "100.0",
+            #"Desempenho": "100.0",
             "Sistema Kwh": float(dataRequest.kwh),
             "Modelo Inversor": str(dataRequest.inverter_model),
             "Quant. de Placa": int(dataRequest.placa_amount),
@@ -87,10 +91,20 @@ def generate_forecast(dataRequest: ForecastRequest):
 
     # 5. Verificação de segurança e Predição
     if model is None:
-        return {"error": "Modelo não está carregado no servidor."}
+        raise HTTPException(
+            status_code=500,
+            detail="Modelo não carregado no servidor"
+        )
 
     try:
         predictions = model.predict(df_input)
+        average_prediction = float(predictions.mean())
+        daily_target = (float(dataRequest.kwh) * 12) / 365
+        
+        if daily_target > 0:
+            performance = (average_prediction / daily_target) * 100
+        else:
+            performance = 0
         
         # 6. Organiza o retorno final
         results = []
@@ -104,7 +118,17 @@ def generate_forecast(dataRequest: ForecastRequest):
                     "temp": rows_to_predict[i]["Temperatura (°C)"]
                 }
             })
-        return results
+
+        response = {
+            "summary": {
+                "average_prediction_kwh": round(average_prediction, 2),
+                "daily_target_kwh": round(daily_target, 2),
+                "performance_percent": round(performance, 2)
+            },
+            "forecast": results
+        }
+
+        return response
     except Exception as e:
         print(f"❌ Erro durante a predição: {e}")
         return {"error": str(e), "debug_info": "Verifique se as colunas e tipos coincidem com o treino."}
